@@ -26,7 +26,7 @@
       <button id="paste-layer" type="button" title="Ctrl+V or Command+V" aria-keyshortcuts="Control+V Meta+V" disabled>Paste layer</button>
     </div>
     <div class="layer-clipboard" role="group" aria-label="Layer groups">
-      <button id="group-layers" type="button" title="Shift-click layer names to select multiple layers" disabled>Group</button>
+      <button id="group-layers" type="button" title="Create an empty group or group selected layers">New group</button>
       <button id="ungroup-layers" type="button" disabled>Ungroup</button>
     </div>
     <div id="add" class="add">
@@ -62,14 +62,24 @@
 <dialog id="quick-command" class="command-dialog" aria-labelledby="quick-title">
   <div class="panel-head"><h2 id="quick-title">Minecraft command</h2><form method="dialog"><button>Close</button></form></div>
   <pre id="quick-preview" class="command-preview" tabindex="0" aria-label="Preview command"></pre>
-  <div class="dialog-actions"><span id="quick-status" role="status"></span><button id="copy-quick" class="primary" type="button" disabled>Copy command</button></div>
+  <section id="quick-spigot-section" hidden>
+    <h3 id="quick-spigot-title">Spigot code</h3>
+    <pre id="quick-spigot-preview" class="command-preview spigot-preview" tabindex="0" aria-labelledby="quick-spigot-title"></pre>
+  </section>
+  <p class="unicode-legend"><span class="unicode-badge spacer-badge">Spacing Unicode</span> Invisible glyphs move the cursor horizontally. <code>U+F000</code>–<code>U+F00F</code> move right and <code>U+F010</code>–<code>U+F01F</code> move left, by 1 to 32,768 GUI pixels in powers of two. The distances add together. Hover over a highlighted code for details.</p>
+  <div class="dialog-actions"><span id="quick-status" role="status"></span><button id="copy-quick-spigot" type="button" disabled>Copy Spigot code</button><button id="copy-quick" class="primary" type="button" disabled>Copy command</button></div>
 </dialog>
 <dialog id="command" class="command-dialog" aria-labelledby="export-title">
   <div class="panel-head"><h2 id="export-title">Resource pack exported</h2><form method="dialog"><button aria-label="Close export dialog">Close</button></form></div>
   <p>Enable the downloaded ZIP in Minecraft Java 26.3, then run this command in a world with commands enabled.</p>
   <p id="anchor-note" hidden></p>
   <pre id="export-preview" class="command-preview" tabindex="0" aria-label="Preview command"></pre>
-  <div class="dialog-actions"><span id="copy-status" role="status"></span><button id="copy" class="primary">Copy command</button></div>
+  <section>
+    <h3 id="export-spigot-title">Spigot code</h3>
+    <pre id="export-spigot-preview" class="command-preview spigot-preview" tabindex="0" aria-labelledby="export-spigot-title"></pre>
+  </section>
+  <p class="unicode-legend"><span class="unicode-badge spacer-badge">Spacing Unicode</span> Invisible glyphs move the cursor horizontally. <code>U+F000</code>–<code>U+F00F</code> move right and <code>U+F010</code>–<code>U+F01F</code> move left, by 1 to 32,768 GUI pixels in powers of two. The distances add together. Hover over a highlighted code for details.</p>
+  <div class="dialog-actions"><span id="copy-status" role="status"></span><button id="copy-spigot" type="button">Copy Spigot code</button><button id="copy" class="primary">Copy command</button></div>
 </dialog>
 <input id="project-file" type="file" accept=".json,application/json" hidden>
 <script src="layout.js"></script>

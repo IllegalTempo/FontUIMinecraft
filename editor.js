@@ -7,6 +7,7 @@ const extraCodeColors = ['#ff97b7', '#65e3d0', '#f6dc78', '#b3baff'];
 const anchors = ['Action bar', 'Top left', 'Top center', 'Top right', 'Center left', 'Center',
   'Center right', 'Bottom left', 'Bottom center', 'Bottom right'];
 const scales = Array.from({ length: 16 }, (_, index) => (index + 1) * 25 + '%');
+const fillDirections = ['Left to right', 'Right to left', 'Top to bottom', 'Bottom to top'];
 const common = [
   ['name', 'Name'], ['anchor', 'Anchor', anchors], ['x', 'X offset', -8192, 8192],
   ['y', 'Y offset', -8192, 8192], ['scale', 'Scale', scales], ['visible', 'Visible', 'check']
@@ -28,7 +29,8 @@ const fields = {
     ['width', 'Layout width', 1, 4096], ['align', 'Alignment', ['left', 'center', 'right']]],
   bar: [...binding, ['min', 'Minimum', -999999999, 999999999],
     ['max', 'Maximum', -999999999, 999999999], ['width', 'Width', 1, 2048],
-    ['height', 'Height', 1, 512], ['step', 'Fill step (%)', 1, 100],
+    ['height', 'Height', 1, 512], ['fillDirection', 'Fill direction', fillDirections],
+    ['step', 'Fill step (%)', 1, 100],
     ['empty', 'Empty color', 'color'], ['filled', 'Filled color', 'color'],
     ['emptyImage', 'Empty PNG', 'file'], ['fillImage', 'Filled PNG', 'file']]
 };
@@ -47,7 +49,7 @@ function makeLayer(type, overrides = {}) {
       live: { key: 'health', preview: 72, fallback: 0, prefix: '', suffix: ' / 100',
         font: 'monospace', size: 24, scale: '50%', color: '#f3f6e9', width: 160, align: 'right' },
       bar: { key: 'health', preview: 72, fallback: 0, min: 0, max: 100,
-        width: 120, height: 6, step: 5, empty: '#34423a', filled: '#a4e78e',
+        width: 120, height: 6, fillDirection: fillDirections[0], step: 1, empty: '#34423a', filled: '#a4e78e',
         emptyImage: '', fillImage: '' }
     })[type],
     ...overrides
@@ -56,6 +58,7 @@ function makeLayer(type, overrides = {}) {
 
 let project = {
   version: 1, minecraft: '26.3', namespace: 'fontui', width: 1920, height: 1080, guiScale: 4, zoom: 2,
+  groups: [],
   layers: [
     makeLayer('text', { name: 'Health label', text: 'HEALTH', y: -25 }),
     makeLayer('live', { name: 'Health value', x: -20, y: -24 }),
@@ -64,6 +67,7 @@ let project = {
 };
 let selected = project.layers[0].id;
 const additionalSelection = new Set();
+const collapsedGroups = new Set();
 let renderSequence = 0;
 let hitboxes = [];
 const layerCodeLabels = new Map();
@@ -110,8 +114,94 @@ function selectedLayers() {
   return project.layers.filter(layer => layer.id === selected || additionalSelection.has(layer.id));
 }
 
+function toggleLayerSelection(id) {
+  if (!selected) selectLayer(id);
+  else if (id !== selected && !additionalSelection.delete(id)) additionalSelection.add(id);
+}
+
 function groupMembers(layer) {
   return layer.groupId ? project.layers.filter(item => item.groupId === layer.groupId) : [layer];
+}
+
+function layerRow(id) {
+  return [...$('layers').querySelectorAll('.layer-row')].find(row => row.dataset.layerId === id);
+}
+
+function setLayerGroup(layer, id) {
+  if (id) {
+    layer.groupId = id;
+    collapsedGroups.delete(id);
+  } else {
+    delete layer.groupId;
+  }
+}
+
+function removeGroups(ids) {
+  for (const layer of project.layers) if (ids.has(layer.groupId)) delete layer.groupId;
+  project.groups = project.groups.filter(group => !ids.has(group.id));
+}
+
+function markLayerDrop(event, target) {
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  $('layers').querySelector('.drop-target')?.classList.remove('drop-target');
+  target.classList.add('drop-target');
+}
+
+function groupSection(group, rows) {
+  const section = document.createElement('section');
+  section.className = 'layer-group';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'group-toggle';
+  const title = document.createElement('span');
+  title.textContent = group.name;
+  const count = document.createElement('span');
+  count.className = 'group-count';
+  count.textContent = rows.length;
+  const members = document.createElement('div');
+  members.className = 'group-members';
+  members.id = 'group-members-' + group.id;
+  members.append(...rows);
+  toggle.setAttribute('aria-controls', members.id);
+  function refresh() {
+    members.hidden = collapsedGroups.has(group.id);
+    toggle.setAttribute('aria-expanded', String(!members.hidden));
+  }
+  toggle.onclick = () => {
+    if (!collapsedGroups.delete(group.id)) collapsedGroups.add(group.id);
+    refresh();
+  };
+  toggle.addEventListener('dragover', event => {
+    if (movingLayer) markLayerDrop(event, toggle);
+  });
+  toggle.addEventListener('drop', event => {
+    const layer = project.layers.find(item => item.id === movingLayer);
+    if (!layer) return;
+    event.preventDefault();
+    setLayerGroup(layer, group.id);
+    movingLayer = undefined;
+    selectLayer(layer.id);
+    update();
+  });
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'group-remove';
+  remove.textContent = '×';
+  remove.title = 'Remove group and keep its layers';
+  remove.setAttribute('aria-label', 'Remove ' + group.name + ' and keep its layers');
+  remove.onclick = () => {
+    removeGroups(new Set([group.id]));
+    update();
+    $('group-layers').focus();
+  };
+  const header = document.createElement('div');
+  header.className = 'group-header';
+  toggle.append(title, count);
+  header.append(toggle, remove);
+  section.append(header, members);
+  refresh();
+  return section;
 }
 
 function selectionBounds(boxes, members) {
@@ -212,10 +302,14 @@ async function layerSurface(layer, fraction = 0) {
     }
   }
   await paint(layer.emptyImage, layer.empty);
-  const fillWidth = Math.round(layer.width * fraction);
-  if (fillWidth) {
+  const vertical = layer.fillDirection === 'Top to bottom' || layer.fillDirection === 'Bottom to top';
+  const fillWidth = vertical ? layer.width : Math.round(layer.width * fraction);
+  const fillHeight = vertical ? Math.round(layer.height * fraction) : layer.height;
+  if (fillWidth && fillHeight) {
+    const x = layer.fillDirection === 'Right to left' ? layer.width - fillWidth : 0;
+    const y = layer.fillDirection === 'Bottom to top' ? layer.height - fillHeight : 0;
     ctx.beginPath();
-    ctx.rect(0, 0, fillWidth, layer.height);
+    ctx.rect(x, y, fillWidth, fillHeight);
     ctx.clip();
     await paint(layer.fillImage, layer.filled);
   }
@@ -254,9 +348,14 @@ async function compile(buildPack, project) {
   const textures = new Map();
   const artwork = new Map();
   let nextCode = 0xF0000;
-  let lastCode = 0xFFFFD;
+  const lastCode = 0xFFFFD;
+  const barCodes = new Map();
   for (const layer of project.layers) {
     if (layer.visible && (layer.type === 'bar' || layer.type === 'live')) values[layer.key] = layer.preview;
+    if (layer.visible && layer.type === 'bar') {
+      const slots = Math.ceil(layer.width / 256) * Math.ceil(layer.height / 256);
+      barCodes.set(layer.id, { first: reserveCodes(0x200 * slots), slots });
+    }
   }
   for (let bit = 0; bit < 16; bit++) {
     for (const sign of [-1, 1]) {
@@ -265,12 +364,8 @@ async function compile(buildPack, project) {
     }
   }
 
-  function reserveCodes(count, fromEnd = false) {
+  function reserveCodes(count) {
     if (nextCode + count - 1 > lastCode) throw new Error('The design exceeds the glyph limit.');
-    if (fromEnd) {
-      lastCode -= count;
-      return lastCode + 1;
-    }
     const first = nextCode;
     nextCode += count;
     return first;
@@ -331,15 +426,14 @@ async function compile(buildPack, project) {
     if (layer.type === 'bar') {
       if (layer.max <= layer.min) throw new Error(layer.name + ' needs a maximum greater than its minimum.');
       const count = Math.ceil(100 / layer.step);
-      const slots = Math.ceil(layer.width / 256) * Math.ceil(layer.height / 256);
-      reserveCodes(count * slots);
-      const emptyCode = reserveCodes(slots, true);
+      const { first: barStart, slots } = barCodes.get(layer.id);
       Object.assign(entry, { min: layer.min, max: layer.max, step: layer.step, frames: new Array(count + 1),
-        emptyUnicode: { first: emptyCode, last: emptyCode + slots - 1 } });
+        unicode: { first: barStart + FontUI.barCodeOffset(layer.step) * slots, last: barStart + 0x100 * slots + slots - 1 },
+        emptyUnicode: { first: barStart, last: barStart + slots - 1 } });
       async function buildFrame(index) {
-        const fraction = Math.min(100, index * layer.step) / 100;
-        const code = index === 0 ? emptyCode : first + (index - 1) * slots;
-        entry.frames[index] = tiles(await layerSurface(layer, fraction), layer, code);
+        const percent = Math.min(100, index * layer.step);
+        const code = barStart + FontUI.barCodeOffset(percent) * slots;
+        entry.frames[index] = tiles(await layerSurface(layer, percent / 100), layer, code);
       }
       if (buildPack) {
         for (let index = 0; index <= count; index++) await buildFrame(index);
@@ -408,7 +502,9 @@ function background(ctx, width, height) {
 async function render() {
   const sequence = ++renderSequence;
   $('copy-quick').disabled = true;
+  $('copy-quick-spigot').disabled = true;
   $('quick-preview').replaceChildren();
+  $('quick-spigot-section').hidden = true;
   if ($('quick-command').open) $('quick-status').textContent = 'Reopen Minecraft command to refresh.';
   try {
     const { layout, values, artwork } = await compile(false, structuredClone(project));
@@ -440,8 +536,8 @@ async function render() {
       const bottom = Math.max(...glyphs.map(g => g.y + g.height));
       hitboxes.push({ id: layer.id, x, y, right, bottom });
     }
-    const box = selectionBounds(hitboxes, [...new Set(selectedLayers().flatMap(groupMembers))]);
-    if (box && showGuides) {
+    const box = selectionBounds(hitboxes, selectedLayers());
+    if (box) {
       ctx.strokeStyle = '#bfadff';
       ctx.strokeRect(Math.floor(width / 2) + box.x - 0.5, height - 72 + box.y - 0.5,
         box.right - box.x + 1, box.bottom - box.y + 1);
@@ -533,13 +629,12 @@ function updatePanels() {
     ['namespace', 'Pack namespace'], ['width', 'Screen width', 180, 1920],
     ['height', 'Screen height', 100, 1080], ['guiScale', 'Minecraft GUI scale', 1, 6]
   ].map(item => field(item, project, update)));
-  const groupIds = [...new Set(project.layers.map(layer => layer.groupId).filter(Boolean))];
   const selection = selectedLayers();
-  const highlighted = new Set(selection.flatMap(groupMembers));
-  $('group-layers').disabled = selection.length < 2
-    || selection.every(layer => layer.groupId && layer.groupId === selection[0].groupId);
+  const highlighted = new Set(selection);
   $('ungroup-layers').disabled = !selection.some(layer => layer.groupId);
-  const buttons = [...project.layers].reverse().map(layer => {
+  const ordered = [...project.layers].reverse();
+  const groupedRows = new Map(project.groups.map(group => [group.id, []]));
+  const rows = ordered.map(layer => {
     const row = document.createElement('div');
     row.className = 'layer-row';
     row.dataset.selected = String(highlighted.has(layer));
@@ -561,10 +656,7 @@ function updatePanels() {
     });
     row.addEventListener('dragover', event => {
       if (!movingLayer || movingLayer === layer.id) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      $('layers').querySelector('.drop-target')?.classList.remove('drop-target');
-      row.classList.add('drop-target');
+      markLayerDrop(event, row);
     });
     row.addEventListener('drop', event => {
       if (!movingLayer || movingLayer === layer.id) return;
@@ -574,6 +666,7 @@ function updatePanels() {
       if (from < 0 || to < 0) return;
       const [moved] = project.layers.splice(from, 1);
       project.layers.splice(to, 0, moved);
+      setLayerGroup(moved, layer.groupId);
       movingLayer = null;
       selectLayer(moved.id);
       update();
@@ -584,7 +677,6 @@ function updatePanels() {
     const subtitle = document.createElement('span');
     subtitle.className = 'layer-subtitle';
     subtitle.textContent = names[layer.type];
-    if (layer.groupId) subtitle.textContent += ' · Group ' + (groupIds.indexOf(layer.groupId) + 1);
     const codes = document.createElement('span');
     codes.className = 'layer-codes';
     codes.style.setProperty('--code-color', layer.codeColor);
@@ -593,16 +685,10 @@ function updatePanels() {
     button.append(subtitle, codes);
     button.setAttribute('aria-pressed', String(highlighted.has(layer)));
     button.addEventListener('click', event => {
-      if (!event.shiftKey || !selected) {
-        selectLayer(layer.id);
-      } else if (additionalSelection.has(layer.id)) {
-        additionalSelection.delete(layer.id);
-      } else if (layer.id !== selected) {
-        additionalSelection.add(layer.id);
-      }
+      if (event.shiftKey) toggleLayerSelection(layer.id);
+      else selectLayer(layer.id);
       update();
-      [...$('layers').children].find(item => item.dataset.layerId === layer.id)
-        ?.querySelector('.layer-select').focus();
+      layerRow(layer.id)?.querySelector('.layer-select').focus();
     });
     const color = document.createElement('input');
     color.type = 'color';
@@ -613,8 +699,7 @@ function updatePanels() {
     color.addEventListener('change', () => {
       layer.codeColor = color.value;
       update();
-      [...$('layers').children].find(item => item.dataset.layerId === layer.id)
-        ?.querySelector('.layer-color').focus();
+      layerRow(layer.id)?.querySelector('.layer-color').focus();
     });
     const visibility = document.createElement('button');
     visibility.className = 'layer-visibility';
@@ -625,14 +710,29 @@ function updatePanels() {
     visibility.onclick = () => {
       layer.visible = !layer.visible;
       update();
-      [...$('layers').children].find(item => item.dataset.layerId === layer.id)
-        ?.querySelector('.layer-visibility').focus();
+      layerRow(layer.id)?.querySelector('.layer-visibility').focus();
     };
     row.dataset.layerId = layer.id;
     row.append(handle, button, color, visibility);
+    groupedRows.get(layer.groupId)?.push(row);
     return row;
   });
-  $('layers').replaceChildren(...buttons);
+  const sections = new Map(project.groups.map(group => [group.id, groupSection(group, groupedRows.get(group.id))]));
+  const list = [];
+  for (const group of project.groups) {
+    if (!groupedRows.get(group.id).length) {
+      list.push(sections.get(group.id));
+      sections.delete(group.id);
+    }
+  }
+  ordered.forEach((layer, index) => {
+    if (!layer.groupId) list.push(rows[index]);
+    else if (sections.has(layer.groupId)) {
+      list.push(sections.get(layer.groupId));
+      sections.delete(layer.groupId);
+    }
+  });
+  $('layers').replaceChildren(...list);
   const layer = project.layers.find(item => item.id === selected);
   $('properties').replaceChildren();
   if (!layer) { $('properties').textContent = 'Select or add a layer.'; return; }
@@ -658,6 +758,16 @@ function updatePanels() {
     $('properties').append(section);
   }
   group('Placement', common.filter(([key]) => key !== 'visible'));
+  const groupLabel = document.createElement('label');
+  groupLabel.className = 'layer-group-field';
+  groupLabel.textContent = 'Group';
+  const groupPicker = document.createElement('select');
+  groupPicker.add(new Option('No group', ''));
+  for (const item of project.groups) groupPicker.add(new Option(item.name, item.id));
+  groupPicker.value = layer.groupId ?? '';
+  groupPicker.onchange = () => { setLayerGroup(layer, groupPicker.value); update(); };
+  groupLabel.append(groupPicker);
+  $('properties').append(groupLabel);
   group('Appearance', fields[layer.type].filter(([key]) => !bindingKeys.has(key)));
   group('Value binding', fields[layer.type].filter(([key]) => bindingKeys.has(key)));
   const actions = document.createElement('div');
@@ -696,22 +806,26 @@ function update() {
 function removeSelected() {
   const index = project.layers.findIndex(layer => layer.id === selected);
   if (index < 0) return;
-  const [removed] = project.layers.splice(index, 1);
-  const remaining = groupMembers(removed);
-  if (remaining.length === 1) delete remaining[0].groupId;
+  project.layers.splice(index, 1);
   selectLayer(project.layers[Math.min(index, project.layers.length - 1)]?.id);
 }
 
 $('group-layers').onclick = () => {
-  if ($('group-layers').disabled) return;
   const id = newId();
-  for (const layer of new Set(selectedLayers().flatMap(groupMembers))) layer.groupId = id;
+  const names = new Set(project.groups.map(group => group.name));
+  let number = 1;
+  while (names.has('Group ' + number)) number++;
+  project.groups.push({ id, name: 'Group ' + number });
+  const selection = selectedLayers();
+  if (selection.length > 1) {
+    for (const layer of new Set(selection.flatMap(groupMembers))) setLayerGroup(layer, id);
+  }
   additionalSelection.clear();
   update();
 };
 $('ungroup-layers').onclick = () => {
   if ($('ungroup-layers').disabled) return;
-  for (const layer of new Set(selectedLayers().flatMap(groupMembers))) delete layer.groupId;
+  removeGroups(new Set(selectedLayers().map(layer => layer.groupId).filter(Boolean)));
   additionalSelection.clear();
   update();
 };
@@ -822,7 +936,7 @@ $('canvas').addEventListener('keydown', event => {
   if (!direction || !layer?.visible) return;
   event.preventDefault();
   const step = event.shiftKey ? 10 : 1;
-  const movement = groupMovement(layer);
+  const movement = layerMovement(selectedLayers());
   applyMovement(movement, clampDelta(direction[0] * step, movement.x), clampDelta(direction[1] * step, movement.y));
   update();
 });
@@ -853,8 +967,8 @@ function point(event) {
   };
 }
 let drag;
-function groupMovement(layer) {
-  const members = groupMembers(layer).map(item => ({ layer: item, x: item.x, y: item.y }));
+function layerMovement(layers) {
+  const members = layers.map(layer => ({ layer, x: layer.x, y: layer.y }));
   const limits = axis => ({
     min: Math.max(...members.map(item => -8192 - item[axis])),
     max: Math.min(...members.map(item => 8192 - item[axis]))
@@ -900,16 +1014,32 @@ $('canvas').addEventListener('pointerdown', event => {
   if (event.button !== 0 || drag) return;
   const p = point(event);
   const box = [...hitboxes].reverse().find(b => p.x >= b.x && p.x < b.right && p.y >= b.y && p.y < b.bottom);
-  if (!box) return;
+  if (!box) {
+    selectLayer(undefined);
+    update();
+    return;
+  }
   const layer = project.layers.find(item => item.id === box.id);
   if (!layer?.visible) return;
-  const movement = groupMovement(layer);
-  const members = movement.members.map(item => item.layer);
-  const ids = new Set(members.map(item => item.id));
+  const members = selectedLayers();
+  if (event.shiftKey && !members.includes(layer)) {
+    toggleLayerSelection(layer.id);
+    update();
+    return;
+  }
+  let moving = members;
+  if (!members.includes(layer)) {
+    selectLayer(layer.id);
+    moving = groupMembers(layer);
+    for (const member of moving) {
+      if (member !== layer) additionalSelection.add(member.id);
+    }
+  }
+  const movement = layerMovement(moving);
+  const ids = new Set(moving.map(item => item.id));
   const targets = hitboxes.filter(entry => !ids.has(entry.id));
-  selectLayer(box.id);
   drag = {
-    pointerId: event.pointerId, movement, box: selectionBounds(hitboxes, members), origin: p,
+    pointerId: event.pointerId, movement, box: selectionBounds(hitboxes, moving), origin: p,
     horizontal: targets.map(({ x, right }) => [x, right]),
     vertical: targets.map(({ y, bottom }) => [y, bottom])
   };
@@ -980,6 +1110,16 @@ function loadProject(text) {
   if (data?.version !== 1 || data.minecraft !== '26.3' || !Array.isArray(data.layers)
     || !/^[a-z0-9_-]+$/.test(data.namespace)) throw new Error('Choose a FontUI 26.3 project.');
   if (!Object.hasOwn(data, 'guiScale')) data.guiScale = 1;
+  if (!Object.hasOwn(data, 'groups')) {
+    const ids = [...new Set(data.layers.map(layer => layer?.groupId).filter(Boolean))];
+    data.groups = ids.map((id, index) => ({ id, name: 'Group ' + (index + 1) }));
+  }
+  if (!Array.isArray(data.groups) || data.groups.some(group => typeof group?.id !== 'string' || !group.id
+    || typeof group.name !== 'string' || !group.name.trim())
+    || new Set(data.groups.map(group => group.id)).size !== data.groups.length) {
+    throw new Error('The project contains invalid layer groups.');
+  }
+  const groupIds = new Set(data.groups.map(group => group.id));
   for (const layer of data.layers) {
     if (!layer || typeof layer !== 'object') continue;
     if (layer.type === 'image' && !Object.hasOwn(layer, 'multiplyColor')) layer.multiplyColor = '#ffffff';
@@ -995,6 +1135,7 @@ function loadProject(text) {
         && layer.tint.toLowerCase() !== '#ffffff' ? layer.tint : codeColors[layer.type];
     }
     if (layer && Object.hasOwn(layer, 'tint')) delete layer.tint;
+    if (layer.type === 'bar' && layer.fillDirection === undefined) layer.fillDirection = fillDirections[0];
     if (layer?.type === 'bar' && layer.step === undefined
       && Number.isInteger(layer.steps) && layer.steps >= 1 && layer.steps <= 64) {
       layer.step = Math.round(100 / layer.steps);
@@ -1015,13 +1156,14 @@ function loadProject(text) {
   if (!validFields(data, [['width', '', 180, 1920], ['height', '', 100, 1080],
     ['guiScale', '', 1, 6], ['zoom', '', 1, 6]])
     || data.layers.some(layer => !layer || !Object.hasOwn(fields, layer.type) || typeof layer.id !== 'string'
-      || (layer.groupId !== undefined && (typeof layer.groupId !== 'string' || !layer.groupId))
+      || (layer.groupId !== undefined && !groupIds.has(layer.groupId))
       || !validFields(layer, [...common, ['codeColor', '', 'color'], ...fields[layer.type]])
       || (layer.type === 'image' && (!Number.isFinite(layer.ratio) || layer.ratio <= 0)))
     || new Set(data.layers.map(layer => layer.id)).size !== data.layers.length) {
     throw new Error('The project contains invalid layer or preview properties.');
   }
   project = data;
+  collapsedGroups.clear();
   selectLayer(project.layers.at(-1)?.id);
   undoStack.length = 0;
   redoStack.length = 0;
@@ -1083,6 +1225,7 @@ $('export').onclick = async () => {
     }
     download(namespace + '-hud.zip', zip(files), 'application/zip');
     showCommandPreview($('export-preview'), command, layout, snapshot.layers);
+    showCommandPreview($('export-spigot-preview'), FontUI.spigotCode(layout), layout, snapshot.layers);
     const anchorNote = $('anchor-note');
     anchorNote.hidden = !layout.layers.some(layer => layer.placement.anchor !== 'Action bar');
     const gui = guiSize(snapshot);
@@ -1109,17 +1252,29 @@ function showCommandPreview(preview, command, layout, sourceLayers) {
     .filter(Boolean).map(range => ({ ...range, layer: byId.get(layer.id) })));
   const fragment = document.createDocumentFragment();
   let end = 0;
-  for (const match of command.matchAll(/\\(?:U([\dA-F]{8})|u([\dA-F]{4}))/g)) {
-    const code = parseInt(match[1] ?? match[2], 16);
+  for (const match of command.matchAll(/\\(?:U([\dA-F]{8})|u(D[89AB][\dA-F]{2})\\u(D[C-F][\dA-F]{2})|u([\dA-F]{4}))|(?<=Character\.toString\()0x([\dA-F]+)|(?<=\$hudDistance < 0 \? )0xF010|(?<=\$hudDistance < 0 \? 0xF010 : )0xF000/g)) {
+    const spacerBase = match[0] === '0xF010' || match[0] === '0xF000';
+    const code = match[3]
+      ? String.fromCharCode(parseInt(match[2], 16), parseInt(match[3], 16)).codePointAt(0)
+      : parseInt(match[1] ?? match[4] ?? match[5] ?? match[0], 16);
     const entry = ranges.find(range => code >= range.first && code <= range.last);
-    if (!entry) continue;
+    const advance = FontUI.spacerAdvance(code);
+    if (!entry && advance === undefined) continue;
     fragment.append(command.slice(end, match.index));
     const glyph = document.createElement('span');
     glyph.className = 'unicode-badge';
     glyph.textContent = match[0];
-    glyph.style.setProperty('--code-color', entry.layer.codeColor);
-    glyph.style.setProperty('--badge-text', badgeTextColor(entry.layer.codeColor));
-    glyph.title = entry.layer.name + ' (' + FontUI.unicodeLabel(code) + ')';
+    if (entry) {
+      glyph.style.setProperty('--code-color', entry.layer.codeColor);
+      glyph.style.setProperty('--badge-text', badgeTextColor(entry.layer.codeColor));
+      glyph.title = entry.layer.name + ' (' + FontUI.unicodeLabel(code) + ')';
+    } else {
+      const direction = advance > 0 ? 'right' : 'left';
+      const pixels = Math.abs(advance);
+      glyph.classList.add('spacer-badge');
+      glyph.title = spacerBase ? 'Base code for spacers that move ' + direction
+        : FontUI.unicodeLabel(code) + ' moves the cursor ' + direction + ' by ' + pixels + ' GUI ' + (pixels === 1 ? 'pixel' : 'pixels');
+    }
     fragment.append(glyph);
     end = match.index + match[0].length;
   }
@@ -1130,6 +1285,7 @@ function showCommandPreview(preview, command, layout, sourceLayers) {
 async function copyCommand(preview, feedback) {
   try { await navigator.clipboard.writeText(preview.textContent); feedback.textContent = 'Copied'; }
   catch {
+    preview.hidden = false;
     preview.focus();
     const range = document.createRange();
     range.selectNodeContents(preview);
@@ -1142,17 +1298,25 @@ async function copyCommand(preview, feedback) {
 
 $('copy').onclick = () => copyCommand($('export-preview'), $('copy-status'));
 $('copy-quick').onclick = () => copyCommand($('quick-preview'), $('quick-status'));
+$('copy-spigot').onclick = () => copyCommand($('export-spigot-preview'), $('copy-status'));
+$('copy-quick-spigot').onclick = () => copyCommand($('quick-spigot-preview'), $('quick-status'));
 $('show-command').onclick = async () => {
   const sequence = renderSequence;
   $('quick-command').showModal();
   $('copy-quick').disabled = true;
+  $('copy-quick-spigot').disabled = true;
+  $('quick-preview').replaceChildren();
+  $('quick-spigot-section').hidden = true;
   $('quick-status').textContent = 'Preparing command…';
   try {
     const snapshot = structuredClone(project);
     const { layout, values } = await compile(true, snapshot);
     if (sequence !== renderSequence) return;
     showCommandPreview($('quick-preview'), FontUI.command(layout, values), layout, snapshot.layers);
+    showCommandPreview($('quick-spigot-preview'), FontUI.spigotCode(layout), layout, snapshot.layers);
+    $('quick-spigot-section').hidden = false;
     $('copy-quick').disabled = false;
+    $('copy-quick-spigot').disabled = false;
     $('quick-status').textContent = 'Use with the resource pack exported from this layout.';
   } catch (error) {
     if (sequence === renderSequence) $('quick-status').textContent = error.message;
